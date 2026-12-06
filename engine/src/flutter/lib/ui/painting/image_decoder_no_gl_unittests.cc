@@ -14,6 +14,7 @@
 #endif  // IMPELLER_SUPPORTS_RENDERING
 
 #include "include/core/SkColorType.h"
+#include "third_party/skia/include/codec/SkJpegDecoder.h"
 #include "third_party/skia/include/codec/SkPngDecoder.h"
 
 namespace flutter {
@@ -215,6 +216,51 @@ TEST(ImageDecoderNoGLTest, ImpellerWideGamutDisplayP3) {
   ASSERT_TRUE(narrow_result.ok());
   ASSERT_EQ(narrow_result->image_info.format,
             impeller::PixelFormat::kR8G8B8A8UNormInt);
+#endif  // IMPELLER_SUPPORTS_RENDERING
+}
+
+// The CPU may read decoded pixels back from the destination buffer (for
+// example when SkCodec converts color spaces in place), so that buffer must
+// request host-cached (readback) rather than write-combined memory.
+// https://github.com/flutter/flutter/issues/177805
+TEST(ImageDecoderNoGLTest, ImpellerDecodeUsesReadbackBuffer) {
+#if defined(OS_FUCHSIA)
+  GTEST_SKIP() << "Fuchsia can't load the test fixtures.";
+#endif
+#if IMPELLER_SUPPORTS_RENDERING
+  SkCodecs::Register(SkJpegDecoder::Decoder());
+  std::shared_ptr<impeller::Capabilities> capabilities =
+      impeller::CapabilitiesBuilder()
+          .SetSupportsTextureToTextureBlits(true)
+          .Build();
+  std::shared_ptr<impeller::Allocator> allocator =
+      std::make_shared<impeller::TestImpellerAllocator>();
+
+  auto decode = [&](const char* fixture, uint32_t width, uint32_t height) {
+    sk_sp<SkData> data = flutter::testing::OpenFixtureAsSkData(fixture);
+    ImageGeneratorRegistry registry;
+    std::shared_ptr<ImageGenerator> generator =
+        registry.CreateCompatibleGenerator(data);
+    EXPECT_TRUE(generator);
+    auto descriptor = fml::MakeRefCounted<ImageDescriptor>(
+        std::move(data), std::move(generator));
+    return ImageDecoderImpeller::DecompressTexture(
+        descriptor.get(), {.target_width = width, .target_height = height},
+        {static_cast<int64_t>(width), static_cast<int64_t>(height)},
+        /*supports_wide_gamut=*/false, capabilities, allocator);
+  };
+
+  // Display P3 to sRGB.
+  absl::StatusOr<ImageDecoderImpeller::DecompressResult> p3 =
+      decode("DisplayP3Logo.jpg", 100, 100);
+  ASSERT_TRUE(p3.ok());
+  EXPECT_TRUE(p3->device_buffer->GetDeviceBufferDescriptor().readback);
+
+  // No color profile.
+  absl::StatusOr<ImageDecoderImpeller::DecompressResult> untagged =
+      decode("Horizontal.jpg", 600, 200);
+  ASSERT_TRUE(untagged.ok());
+  EXPECT_TRUE(untagged->device_buffer->GetDeviceBufferDescriptor().readback);
 #endif  // IMPELLER_SUPPORTS_RENDERING
 }
 

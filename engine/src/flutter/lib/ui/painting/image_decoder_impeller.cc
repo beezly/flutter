@@ -796,6 +796,12 @@ bool ImpellerAllocator::allocPixelRef(SkBitmap* bitmap) {
 
   impeller::DeviceBufferDescriptor descriptor;
   descriptor.storage_mode = impeller::StorageMode::kHostVisible;
+  // The CPU may read these pixels back after writing them: SkCodec can convert
+  // color spaces in place, and premultiplication and CPU resizing read the
+  // decoded bitmap. Reads from write-combined memory are very slow, so request
+  // host-cached memory.
+  // See https://github.com/flutter/flutter/issues/177805.
+  descriptor.readback = true;
   descriptor.size = ((bitmap->height() - 1) * bitmap->rowBytes()) +
                     (bitmap->width() * bitmap->bytesPerPixel());
 
